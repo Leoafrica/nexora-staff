@@ -34,6 +34,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: staff-pages-${{ github.run_id }}
           path: dist
   deploy:
     environment:
@@ -45,3 +46,5 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: staff-pages-${{ github.run_id }}
