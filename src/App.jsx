@@ -29,7 +29,9 @@ export default function App() {
       return previous.slice(0, -1)
     })
   }
-  const [data, setData] = useState({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] })
+  const [data, setData] = useState({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [], deposits: [], paymentAccounts: [] })
+  const [paymentAccountForm, setPaymentAccountForm] = useState({ payment_method: 'Bank Transfer', account_label: '', account_name: '', bank_name: '', account_number: '', routing_details: '', currency: 'USD', instructions: '' })
+  const [depositAccountChoice, setDepositAccountChoice] = useState({})
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -61,6 +63,8 @@ export default function App() {
         support ? supabase.from('support_tickets').select('id,user_id,subject,message,status,created_at').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
         finance ? supabase.from('investment_orders').select('id,user_id,product_id,instrument_id,order_type,amount,currency,status,customer_note,created_at,investment_products(name),market_instruments(name,symbol,exchange,asset_type)').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
         management ? supabase.from('investment_products').select('*').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        finance ? supabase.from('deposit_requests').select('*, deposit_payment_accounts(*)').order('created_at', { ascending: false }).limit(150) : Promise.resolve({ data: [], error: null }),
+        finance ? supabase.from('deposit_payment_accounts').select('*').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
         admin ? supabase.rpc('admin_list_users') : Promise.resolve({ data: [], error: null }),
       ])
       for (const result of jobs) if (result.error) throw result.error
@@ -77,7 +81,7 @@ export default function App() {
           }
         }
       }
-      setData({ customers, accounts: jobs[1].data || [], withdrawals: jobs[2].data || [], transactions: jobs[3].data || [], tickets: jobs[4].data || [], orders: jobs[5].data || [], products: jobs[6].data || [], staff: jobs[7].data || [] })
+      setData({ customers, accounts: jobs[1].data || [], withdrawals: jobs[2].data || [], transactions: jobs[3].data || [], tickets: jobs[4].data || [], orders: jobs[5].data || [], products: jobs[6].data || [], deposits: jobs[7].data || [], paymentAccounts: jobs[8].data || [], staff: jobs[9].data || [] })
     } catch (e) { setError(e.message || 'Unable to load staff workspace.') }
     finally { setBusy(false) }
   }, [])
@@ -143,6 +147,44 @@ export default function App() {
     if (actionError) setError(actionError.message)
     else { setCredit({ userId: '', amount: '', note: '' }); notify('Internal account ledger credit recorded.'); refresh() }
   }
+
+  async function savePaymentAccount(event) {
+    event.preventDefault()
+    setBusy(true); setError('')
+    const { error: saveError } = await supabase.from('deposit_payment_accounts').insert({ ...paymentAccountForm, created_by: session.user.id, is_active: true })
+    setBusy(false)
+    if (saveError) setError(saveError.message)
+    else { setPaymentAccountForm({ payment_method: 'Bank Transfer', account_label: '', account_name: '', bank_name: '', account_number: '', routing_details: '', currency: 'USD', instructions: '' }); notify('Payment account saved and made available for deposit requests.'); refresh() }
+  }
+
+  async function sendPaymentInstructions(requestId) {
+    const accountId = depositAccountChoice[requestId]
+    if (!accountId) { setError('Choose a payment account before sending instructions.'); return }
+    if (!confirm('Send these saved payment details to the customer?')) return
+    setBusy(true); setError('')
+    const { error: updateError } = await supabase.from('deposit_requests').update({ payment_account_id: accountId, status: 'instructions_sent', assigned_by: session.user.id, updated_at: new Date().toISOString() }).eq('id', requestId).eq('status', 'submitted')
+    setBusy(false)
+    if (updateError) setError(updateError.message)
+    else { notify('Payment instructions are now visible in the customer portal.'); refresh() }
+  }
+
+  async function updateDepositStatus(requestId, status) {
+    setBusy(true); setError('')
+    const { error: updateError } = await supabase.from('deposit_requests').update({ status, reviewed_by: session.user.id, updated_at: new Date().toISOString() }).eq('id', requestId)
+    setBusy(false)
+    if (updateError) setError(updateError.message)
+    else { notify('Deposit request status updated.'); refresh() }
+  }
+
+  async function completeDeposit(requestId) {
+    if (!confirm('Confirm that the funds have been received and independently verified? This will credit the customer ledger once.')) return
+    setBusy(true); setError('')
+    const { error: completeError } = await supabase.rpc('staff_complete_deposit', { p_request_id: requestId, p_note: 'Payment independently verified by finance staff.' })
+    setBusy(false)
+    if (completeError) setError(completeError.message)
+    else { notify('Verified deposit recorded in the customer ledger.'); refresh() }
+  }
+
   async function reviewTier(userId, approved) {
     const note = prompt(approved ? 'Optional approval note:' : 'Reason for declining the verification:')
     if (note === null) return
@@ -161,6 +203,7 @@ export default function App() {
     ['overview', 'Overview', '◫', true],
     ['customers', 'Customers', '◎', true],
     ['withdrawals', 'Withdrawals', '↗', can(roles, ['admin', 'manager', 'cashier'])],
+    ['deposits', 'Deposits', '↓', can(roles, ['admin', 'manager', 'cashier'])],
     ['support', 'Support', '✳', can(roles, ['admin', 'manager', 'password_support'])],
     ['investments', 'Market requests', '◇', can(roles, ['admin', 'manager', 'cashier'])],
     ['staff', 'Staff access', '♙', roles.includes('admin')],
@@ -171,7 +214,27 @@ export default function App() {
       {busy && <div className="loading-line">Updating workspace…</div>}
       {page === 'overview' && <><div className="welcome-row"><div><p className="eyebrow">OPERATIONS SNAPSHOT</p><h2>Good to have you here.</h2><p className="muted">A live view of records your staff role is permitted to access.</p></div><span className="date-pill">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</span></div><div className="stat-grid"><Stat label="Customer profiles" value={data.customers.length} hint="Latest 100 records" /><Stat label="Open withdrawals" value={data.withdrawals.filter(x => ['submitted','under_review','approved','processing'].includes(x.status)).length} hint="Finance access" /><Stat label="Open support cases" value={data.tickets.filter(x => !['closed','resolved'].includes(x.status)).length} hint="Support access" /><Stat label="Investment requests" value={data.orders.length} hint="Latest 100 records" /></div><div className="panel"><div className="panel-head"><div><p className="eyebrow">RECENT ACTIVITY</p><h3>Latest account transactions</h3></div><button className="text-btn" onClick={() => setPage('customers')}>Customer directory →</button></div><DataTable headers={['Type','Amount','Status','Date']} rows={data.transactions.slice(0,7).map(t => [t.transaction_type, money(t.amount,t.currency), <Status value={t.status}/>, date(t.created_at)])} empty="No transaction records available for this role." /></div></>}
       {page === 'customers' && <><div className="section-intro"><div><p className="eyebrow">CLIENT RECORDS</p><h2>Customer directory</h2><p className="muted">Customer details and verification status. Sensitive documents are available to administrators only.</p></div></div><div className="panel"><DataTable headers={['Customer','Phone','Tier','Verification','Joined']} rows={data.customers.map(c => [<div className="customer-cell"><b>{c.full_name || 'Unnamed customer'}</b><small>{c.user_id}</small></div>, [c.country_code,c.phone].filter(Boolean).join(' ') || '—', c.account_tier || 'tier_1', <Status value={c.tier3_status || 'not_submitted'}/>, date(c.created_at)])} empty="No customer records found." /></div>{roles.includes('admin') && <div className="panel"><div className="panel-head"><div><p className="eyebrow">ADMINISTRATION</p><h3>Manual account credit</h3><p className="muted">Records an internal ledger credit; it is not a bank transfer or verified cash deposit.</p></div></div><form className="credit-form" onSubmit={creditCustomer}><label>Customer<select value={credit.userId} onChange={e => setCredit({...credit,userId:e.target.value})} required><option value="">Select customer</option>{data.customers.map(c => <option key={c.user_id} value={c.user_id}>{c.full_name || c.user_id}</option>)}</select></label><label>Amount (USD)<input type="number" min="0.01" step="0.01" value={credit.amount} onChange={e => setCredit({...credit,amount:e.target.value})} required /></label><label>Description<input value={credit.note} onChange={e => setCredit({...credit,note:e.target.value})} placeholder="Optional ledger description" /></label><button className="primary-btn compact" disabled={busy}>Record credit</button></form></div>}{roles.includes('admin') && <div className="panel"><div className="panel-head"><div><p className="eyebrow">TIER 3 REVIEW</p><h3>Identity verification queue</h3></div></div><DataTable headers={['Customer','Identity document','Address proof','Review']} rows={data.customers.filter(c => c.tier3_status === 'pending').map(c => [c.full_name || c.user_id, c.identity_document_url ? <a href={c.identity_document_url} target="_blank" rel="noreferrer">Open file ↗</a> : 'Missing', c.proof_of_address_url ? <a href={c.proof_of_address_url} target="_blank" rel="noreferrer">Open file ↗</a> : 'Missing', <div className="button-row"><button className="small-btn" onClick={() => reviewTier(c.user_id,true)}>Approve</button><button className="small-btn danger" onClick={() => reviewTier(c.user_id,false)}>Decline</button></div>])} empty="No pending Tier 3 reviews." /></div>}</>}
-      {page === 'withdrawals' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">FINANCE OPERATIONS</p><h3>Withdrawal requests</h3><p className="muted">Review requests and update their workflow status.</p></div></div><DataTable headers={['Customer','Amount','Method','Destination details','Status','Submitted','Action']} rows={data.withdrawals.map(w => [customersById[w.user_id]?.full_name || w.user_id, money(w.amount,w.currency), w.payout_method, <details><summary>View details</summary><pre>{JSON.stringify(w.payout_details,null,2)}</pre></details>, <Status value={w.status}/>, date(w.created_at), <div className="button-row"><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'under_review')}>Review</button><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'approved')}>Approve</button><button className="small-btn danger" onClick={() => reviewWithdrawal(w.id,'rejected')}>Decline</button></div>])} empty="No withdrawal requests found." /></div>}
+      {page === 'deposits' && <>
+         <div className="section-intro"><div><p className="eyebrow">INCOMING PAYMENTS</p><h2>Deposit requests</h2><p className="muted">Send approved receiving details, review transfer references and verify actual receipt before crediting an account.</p></div></div>
+         <div className="panel"><div className="panel-head"><div><p className="eyebrow">SAVED RECEIVING DETAILS</p><h3>Available payment accounts</h3><p className="muted">Only add accounts owned or officially authorised by Nexora.</p></div></div>
+           <form className="deposit-account-form" onSubmit={savePaymentAccount}>
+             <label>Payment method<select value={paymentAccountForm.payment_method} onChange={e=>setPaymentAccountForm({...paymentAccountForm,payment_method:e.target.value})}><option>Bank Transfer</option><option>International Transfer</option><option>Cryptocurrency</option><option>Other</option></select></label>
+             <label>Account label<input value={paymentAccountForm.account_label} onChange={e=>setPaymentAccountForm({...paymentAccountForm,account_label:e.target.value})} placeholder="e.g. NGN receiving account" required/></label>
+             <label>Account name<input value={paymentAccountForm.account_name} onChange={e=>setPaymentAccountForm({...paymentAccountForm,account_name:e.target.value})} required/></label>
+             <label>Bank / provider<input value={paymentAccountForm.bank_name} onChange={e=>setPaymentAccountForm({...paymentAccountForm,bank_name:e.target.value})} placeholder="Bank or wallet provider"/></label>
+             <label>Account / wallet number<input value={paymentAccountForm.account_number} onChange={e=>setPaymentAccountForm({...paymentAccountForm,account_number:e.target.value})} placeholder="Receiving account number"/></label>
+             <label>Currency<select value={paymentAccountForm.currency} onChange={e=>setPaymentAccountForm({...paymentAccountForm,currency:e.target.value})}><option>USD</option><option>NGN</option><option>GBP</option><option>EUR</option></select></label>
+             <label>Routing / extra details<input value={paymentAccountForm.routing_details} onChange={e=>setPaymentAccountForm({...paymentAccountForm,routing_details:e.target.value})} placeholder="Sort code, SWIFT, network, etc."/></label>
+             <label>Customer instructions<textarea rows="2" value={paymentAccountForm.instructions} onChange={e=>setPaymentAccountForm({...paymentAccountForm,instructions:e.target.value})} placeholder="Any exact transfer instructions"/></label>
+             <button className="primary-btn compact" disabled={busy}>Save payment account</button>
+           </form>
+           <DataTable headers={['Method','Label','Account','Currency','Availability']} rows={data.paymentAccounts.map(a=>[a.payment_method,a.account_label,<details><summary>View details</summary><pre>{[a.account_name,a.bank_name,a.account_number,a.routing_details,a.instructions].filter(Boolean).join('\n')}</pre></details>,a.currency,<Status value={a.is_active?'active':'inactive'}/>])} empty="No receiving accounts saved yet."/>
+         </div>
+         <div className="panel"><div className="panel-head"><div><p className="eyebrow">CUSTOMER QUEUE</p><h3>Incoming deposit requests</h3></div></div>
+           <DataTable headers={['Customer','Amount','Method','Status','Transfer reference','Submitted','Staff action']} rows={data.deposits.map(d=>[customersById[d.user_id]?.full_name||d.user_id,money(d.amount,d.currency),d.payment_method,<Status value={d.status}/>,d.customer_reference||'—',date(d.created_at),<div className="deposit-staff-actions">{d.status==='submitted'&&<><select aria-label="Choose receiving account" value={depositAccountChoice[d.id]||''} onChange={e=>setDepositAccountChoice(prev=>({...prev,[d.id]:e.target.value}))}><option value="">Select account</option>{data.paymentAccounts.filter(a=>a.is_active&&a.payment_method===d.payment_method).map(a=><option key={a.id} value={a.id}>{a.account_label} · {a.currency}</option>)}</select><button className="small-btn" disabled={busy||!depositAccountChoice[d.id]} onClick={()=>sendPaymentInstructions(d.id)}>Send details</button></>}{d.status==='proof_submitted'&&<><button className="small-btn" disabled={busy} onClick={()=>updateDepositStatus(d.id,'verifying')}>Mark verifying</button><button className="small-btn" disabled={busy} onClick={()=>completeDeposit(d.id)}>Verify & credit</button></>}{d.status==='verifying'&&<button className="small-btn" disabled={busy} onClick={()=>completeDeposit(d.id)}>Verify & credit</button>}{['submitted','instructions_sent','proof_submitted'].includes(d.status)&&<button className="small-btn danger" disabled={busy} onClick={()=>updateDepositStatus(d.id,'rejected')}>Reject</button>}</div>])} empty="No deposit requests received yet."/>
+         </div>
+       </>}
+       {page === 'withdrawals' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">FINANCE OPERATIONS</p><h3>Withdrawal requests</h3><p className="muted">Review requests and update their workflow status.</p></div></div><DataTable headers={['Customer','Amount','Method','Destination details','Status','Submitted','Action']} rows={data.withdrawals.map(w => [customersById[w.user_id]?.full_name || w.user_id, money(w.amount,w.currency), w.payout_method, <details><summary>View details</summary><pre>{JSON.stringify(w.payout_details,null,2)}</pre></details>, <Status value={w.status}/>, date(w.created_at), <div className="button-row"><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'under_review')}>Review</button><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'approved')}>Approve</button><button className="small-btn danger" onClick={() => reviewWithdrawal(w.id,'rejected')}>Decline</button></div>])} empty="No withdrawal requests found." /></div>}
       {page === 'support' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">CLIENT CARE</p><h3>Support cases</h3></div></div><DataTable headers={['Customer','Subject','Message','Status','Created','Action']} rows={data.tickets.map(t => [customersById[t.user_id]?.full_name || t.user_id, t.subject, t.message, <Status value={t.status}/>, date(t.created_at), <div className="button-row"><button className="small-btn" onClick={() => reviewTicket(t.id,'in_progress')}>In progress</button><button className="small-btn" onClick={() => reviewTicket(t.id,'resolved')}>Resolve</button></div>])} empty="No support cases found." /></div>}
       {page === 'investments' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">MARKET OPERATIONS</p><h3>Customer market requests</h3><p className="muted">Review each customer's selected market instrument, requested amount and note. Approval records an internal review decision only; it does not execute a trade, debit funds or create a holding.</p></div></div><DataTable headers={['Customer','Market / Asset','Requested amount','Request type','Customer note','Status','Submitted','Staff action']} rows={data.orders.map(o => [customersById[o.user_id]?.full_name || o.user_id, o.market_instruments ? <div><b>{o.market_instruments.symbol}</b><small>{o.market_instruments.name} · {o.market_instruments.exchange || o.market_instruments.asset_type || 'Market'}</small></div> : o.investment_products?.name || 'Investment product', money(o.amount,o.currency), o.order_type === 'buy' ? 'Buy / Invest' : o.order_type, o.customer_note || '—', <Status value={o.status}/>, date(o.created_at), <div className="button-row"><button className="small-btn" disabled={busy || ['rejected','executed','cancelled'].includes(o.status)} onClick={async()=>{const note=prompt('Optional staff note for the customer:');if(note===null)return;setBusy(true);const {error:e}=await supabase.rpc('staff_review_investment_order',{p_order_id:o.id,p_status:'under_review',p_note:note||null});setBusy(false);if(e)setError(e.message);else{notify('Request moved to review.');refresh()}}}>Review</button><button className="small-btn" disabled={busy || ['rejected','executed','cancelled'].includes(o.status)} onClick={async()=>{if(!confirm('Approve this request for internal review workflow only? No trade or debit will occur.'))return;setBusy(true);const {error:e}=await supabase.rpc('staff_review_investment_order',{p_order_id:o.id,p_status:'approved',p_note:null});setBusy(false);if(e)setError(e.message);else{notify('Request approved for follow-up.');refresh()}}}>Approve</button><button className="small-btn danger" disabled={busy || ['rejected','executed','cancelled'].includes(o.status)} onClick={async()=>{const note=prompt('Reason for declining this request:');if(note===null)return;setBusy(true);const {error:e}=await supabase.rpc('staff_review_investment_order',{p_order_id:o.id,p_status:'rejected',p_note:note||null});setBusy(false);if(e)setError(e.message);else{notify('Request declined.');refresh()}}}>Decline</button></div>])} empty="No customer market requests have been submitted yet." /></div>}
       {page === 'staff' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">ACCESS CONTROL</p><h3>Staff directory</h3><p className="muted">Role assignments are managed by the existing secure admin controls.</p></div></div><DataTable headers={['Staff account','User ID']} rows={(data.staff || []).map(s => [s.email || s.full_name || 'Staff member', s.id || s.user_id || '—'])} empty="No staff records returned." /></div>}
