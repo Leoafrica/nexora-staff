@@ -50,3 +50,12 @@ input:focus,select:focus,textarea:focus{border-color:var(--nx-gold)!important;bo
 
 .deposit-account-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:20px}.deposit-account-form label{display:grid;gap:6px;font-size:10px;font-weight:700;color:#59677a}.deposit-account-form input,.deposit-account-form select,.deposit-account-form textarea,.deposit-staff-actions select{width:100%;min-width:120px;border:1px solid #dce3ec;border-radius:7px;padding:10px;background:#fff;color:#26364b;font-size:11px}.deposit-account-form label:nth-last-child(2){grid-column:1/-1}.deposit-account-form button{align-self:end}.deposit-staff-actions{display:grid;gap:6px;min-width:150px}.deposit-staff-actions .small-btn{white-space:nowrap}.deposit-staff-actions select{max-width:190px}.deposit-account-form textarea{resize:vertical}
 @media(max-width:720px){.deposit-account-form{grid-template-columns:1fr}.deposit-account-form label:nth-last-child(2){grid-column:auto}}
+
+
+/* Responsive collapsible hamburger navigation */
+.menu-toggle{display:flex;flex-direction:column;justify-content:center;gap:5px;width:38px;height:38px;padding:9px;border:1px solid #e3e8ef;border-radius:9px;background:#fff;flex:0 0 auto}
+.menu-toggle span{display:block;width:18px;height:2px;border-radius:2px;background:#24354d}
+.topbar-heading{display:flex;align-items:center;gap:13px}
+.menu-backdrop{display:none}
+@media(max-width:720px){.sidebar{position:fixed!important;inset:0 auto 0 0!important;width:min(290px,84vw)!important;height:100dvh!important;transform:translateX(-105%);transition:transform .24s ease;z-index:30!important;padding:24px 17px!important;overflow-y:auto;box-shadow:12px 0 35px #101c3140!important}.sidebar.menu-open{transform:translateX(0)}.sidebar .brand-lockup,.sidebar .brand{padding:0 8px 30px!important}.sidebar .side-label,.sidebar-bottom{display:block!important}.sidebar nav{display:grid!important;overflow:visible!important;gap:5px!important;padding:0!important}.sidebar .nav-item,.sidebar nav button{width:100%!important;white-space:normal!important;padding:13px 12px!important;font-size:12px!important;text-align:left}.sidebar .nav-item>span,.sidebar nav button>span{width:20px!important;font-size:16px!important}.sidebar-bottom{margin-top:auto;padding-top:20px}.menu-backdrop{display:block;position:fixed;inset:0;background:#07132680;border:0;z-index:25;backdrop-filter:blur(2px)}.main-area,.main{margin-left:0!important}.topbar-heading,.staff-heading{min-width:0}.topbar{gap:10px}}
+@media(min-width:721px){.menu-toggle{display:none}}
