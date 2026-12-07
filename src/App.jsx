@@ -14,7 +14,21 @@ export default function App() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [roles, setRoles] = useState([])
-  const [page, setPage] = useState('overview')
+  const [page, setPageState] = useState(() => {
+    try { return localStorage.getItem('nexora_staff_active_page') || 'overview' } catch { return 'overview' }
+  })
+  const [pageHistory, setPageHistory] = useState([])
+  const setPage = next => {
+    setPageHistory(previous => page === next ? previous : [...previous.slice(-19), page])
+    setPageState(next)
+  }
+  const goBack = () => {
+    setPageHistory(previous => {
+      const next = previous[previous.length - 1] || 'overview'
+      setPageState(next)
+      return previous.slice(0, -1)
+    })
+  }
   const [data, setData] = useState({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -84,6 +98,12 @@ export default function App() {
     return () => subscription.unsubscribe()
   }, [loadWorkspace])
 
+  useEffect(() => {
+    if (session?.user?.id) {
+      try { localStorage.setItem('nexora_staff_active_page', page) } catch {}
+    }
+  }, [page, session?.user?.id])
+
   const refresh = () => session?.user && loadWorkspace(session.user)
   const customersById = useMemo(() => Object.fromEntries(data.customers.map(c => [c.user_id, c])), [data.customers])
   const notify = message => { setNotice(message); setTimeout(() => setNotice(''), 4000) }
@@ -146,7 +166,7 @@ export default function App() {
     ['staff', 'Staff access', '♙', roles.includes('admin')],
   ].filter(item => item[3])
 
-  return <div className="app-shell"><aside className="sidebar"><div className="brand-lockup"><span className="brand-mark">N</span><span>NEXORA <small>CAPITAL & INVESTMENTS</small></span></div><div className="side-label">WORKSPACE</div><nav>{nav.map(([id, label, icon]) => <button key={id} className={page === id ? 'nav-item active' : 'nav-item'} onClick={() => setPage(id)}><span>{icon}</span>{label}</button>)}</nav><div className="sidebar-bottom"><div className="secure-dot">● <span>Protected staff session</span></div><button className="signout" onClick={signOut}>↗ Sign out</button></div></aside><main className="main-area"><header className="topbar"><div><p className="eyebrow">NEXORA / STAFF</p><h1>{nav.find(n => n[0] === page)?.[1] || 'Workspace'}</h1></div><div className="top-actions"><span className="role-chip">{rolesLabel(roles)}</span><button className="icon-btn" onClick={refresh} title="Refresh workspace">↻</button><div className="avatar">{(session.user.email || 'S').slice(0,1).toUpperCase()}</div></div></header><div className="content">
+  return <div className="app-shell"><aside className="sidebar"><div className="brand-lockup"><span className="brand-mark">N</span><span>NEXORA <small>CAPITAL & INVESTMENTS</small></span></div><div className="side-label">WORKSPACE</div><nav>{nav.map(([id, label, icon]) => <button key={id} className={page === id ? 'nav-item active' : 'nav-item'} onClick={() => setPage(id)}><span>{icon}</span>{label}</button>)}</nav><div className="sidebar-bottom"><div className="secure-dot">● <span>Protected staff session</span></div><button className="signout" onClick={signOut}>↗ Sign out</button></div></aside><main className="main-area"><header className="topbar"><div className="staff-heading"><button type="button" className="back-btn" onClick={goBack}>← Back</button><div><p className="eyebrow">NEXORA / STAFF</p><h1>{nav.find(n => n[0] === page)?.[1] || 'Workspace'}</h1></div></div><div className="top-actions"><span className="role-chip">{rolesLabel(roles)}</span><button className="icon-btn" onClick={refresh} title="Refresh workspace">↻</button><div className="avatar">{(session.user.email || 'S').slice(0,1).toUpperCase()}</div></div></header><div className="content">
       {error && <div className="alert error">{error}<button onClick={() => setError('')}>×</button></div>}{notice && <div className="alert success">{notice}</div>}
       {busy && <div className="loading-line">Updating workspace…</div>}
       {page === 'overview' && <><div className="welcome-row"><div><p className="eyebrow">OPERATIONS SNAPSHOT</p><h2>Good to have you here.</h2><p className="muted">A live view of records your staff role is permitted to access.</p></div><span className="date-pill">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</span></div><div className="stat-grid"><Stat label="Customer profiles" value={data.customers.length} hint="Latest 100 records" /><Stat label="Open withdrawals" value={data.withdrawals.filter(x => ['submitted','under_review','approved','processing'].includes(x.status)).length} hint="Finance access" /><Stat label="Open support cases" value={data.tickets.filter(x => !['closed','resolved'].includes(x.status)).length} hint="Support access" /><Stat label="Investment requests" value={data.orders.length} hint="Latest 100 records" /></div><div className="panel"><div className="panel-head"><div><p className="eyebrow">RECENT ACTIVITY</p><h3>Latest account transactions</h3></div><button className="text-btn" onClick={() => setPage('customers')}>Customer directory →</button></div><DataTable headers={['Type','Amount','Status','Date']} rows={data.transactions.slice(0,7).map(t => [t.transaction_type, money(t.amount,t.currency), <Status value={t.status}/>, date(t.created_at)])} empty="No transaction records available for this role." /></div></>}
