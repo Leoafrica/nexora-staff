@@ -36,6 +36,7 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [credit, setCredit] = useState({ userId: '', amount: '', note: '' })
+  const [menuOpen, setMenuOpen] = useState(false)
 
   const loadWorkspace = useCallback(async (user) => {
     setBusy(true); setError('')
