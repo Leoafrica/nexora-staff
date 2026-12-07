@@ -108,6 +108,20 @@ export default function App() {
     }
   }, [page, session?.user?.id])
 
+  // Keep the finance withdrawal queue synchronized across customer, staff and admin portals.
+  useEffect(() => {
+    if (!session?.user?.id || !can(roles, ['admin', 'manager', 'cashier'])) return
+    let active = true
+    const syncWithdrawals = async () => {
+      const { data: rows, error: syncError } = await supabase.from('withdrawal_requests').select('id,user_id,amount,currency,payout_method,payout_details,status,staff_note,created_at').order('created_at', { ascending: false }).limit(100)
+      if (active && !syncError) setData(previous => ({ ...previous, withdrawals: rows || [] }))
+    }
+    syncWithdrawals()
+    const channel = supabase.channel('staff-withdrawal-status-sync').on('postgres_changes', { event: '*', schema: 'public', table: 'withdrawal_requests' }, syncWithdrawals).subscribe()
+    const timer = window.setInterval(syncWithdrawals, 10000)
+    return () => { active = false; window.clearInterval(timer); supabase.removeChannel(channel) }
+  }, [session?.user?.id, roles.join('|')])
+
   const refresh = () => session?.user && loadWorkspace(session.user)
   const customersById = useMemo(() => Object.fromEntries(data.customers.map(c => [c.user_id, c])), [data.customers])
   const notify = message => { setNotice(message); setTimeout(() => setNotice(''), 4000) }
