@@ -182,3 +182,5 @@ export default function App() {
 function Stat({label,value,hint}) { return <div className="stat-card"><span>{label}</span><strong>{value}</strong><small>{hint}</small></div> }
 function Status({value}) { const v=String(value || 'unknown'); return <span className={`status status-${v.toLowerCase().replaceAll(' ','-')}`}>{v.replaceAll('_',' ')}</span> }
 function DataTable({headers,rows,empty}) { return <div className="table-wrap">{rows.length ? <table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody></table> : <div className="empty-state"><span>◇</span><b>{empty}</b><small>New records will appear here when available.</small></div>}</div> }
+
+// Navigation state is persisted locally so staff can resume the selected workspace page.
