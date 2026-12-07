@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { configReady, supabase } from './supabase'
+
+const money = (n, currency = 'USD') => {
+  try { return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(n || 0)) }
+  catch { return `${Number(n || 0).toFixed(2)} ${currency}` }
+}
+const date = value => value ? new Date(value).toLocaleString() : '—'
+const rolesLabel = roles => roles.map(r => r.replaceAll('_', ' ')).join(' · ')
+const can = (roles, allowed) => roles.some(r => allowed.includes(r))
+
+export default function App() {
+  const [session, setSession] = useState(null)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [roles, setRoles] = useState([])
+  const [page, setPage] = useState('overview')
+  const [data, setData] = useState({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] })
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [credit, setCredit] = useState({ userId: '', amount: '', note: '' })
+
+  const loadWorkspace = useCallback(async (user) => {
+    setBusy(true); setError('')
+    try {
+      const { data: roleRows, error: roleError } = await supabase.from('user_roles').select('role').eq('user_id', user.id)
+      if (roleError) throw roleError
+      const assigned = (roleRows || []).map(row => row.role)
+      const allowed = ['admin', 'manager', 'cashier', 'password_support']
+      const authorised = assigned.filter(role => allowed.includes(role))
+      if (!authorised.length) {
+        await supabase.auth.signOut()
+        setSession(null); setRoles([])
+        throw new Error('This account does not have staff access. Please contact an administrator.')
+      }
+      setRoles(authorised)
+      const finance = can(authorised, ['admin', 'manager', 'cashier'])
+      const support = can(authorised, ['admin', 'manager', 'password_support'])
+      const admin = authorised.includes('admin')
+      const management = can(authorised, ['admin', 'manager'])
+      const jobs = await Promise.all([
+        supabase.from('profiles').select('user_id,full_name,phone,country_code,created_at,account_tier,tier3_status,identity_document_path,proof_of_address_path').order('created_at', { ascending: false }).limit(100),
+        finance ? supabase.from('customer_accounts').select('user_id,account_reference,account_currency,account_status,created_at').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        finance ? supabase.from('withdrawal_requests').select('id,user_id,amount,currency,payout_method,payout_details,status,staff_note,created_at').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        finance ? supabase.from('ledger_transactions').select('id,user_id,transaction_type,amount,currency,status,created_at').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        support ? supabase.from('support_tickets').select('id,user_id,subject,message,status,created_at').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        finance ? supabase.from('investment_orders').select('id,user_id,order_type,amount,currency,status,customer_note,created_at,investment_products(name)').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        management ? supabase.from('investment_products').select('*').order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: [], error: null }),
+        admin ? supabase.rpc('admin_list_users') : Promise.resolve({ data: [], error: null }),
+      ])
+      for (const result of jobs) if (result.error) throw result.error
+      const customers = jobs[0].data || []
+      if (admin) {
+        for (const customer of customers) {
+          if (customer.identity_document_path) {
+            const { data: file } = await supabase.storage.from('customer-kyc').createSignedUrl(customer.identity_document_path, 300)
+            customer.identity_document_url = file?.signedUrl || null
+          }
+          if (customer.proof_of_address_path) {
+            const { data: file } = await supabase.storage.from('customer-kyc').createSignedUrl(customer.proof_of_address_path, 300)
+            customer.proof_of_address_url = file?.signedUrl || null
+          }
+        }
+      }
+      setData({ customers, accounts: jobs[1].data || [], withdrawals: jobs[2].data || [], transactions: jobs[3].data || [], tickets: jobs[4].data || [], orders: jobs[5].data || [], products: jobs[6].data || [], staff: jobs[7].data || [] })
+    } catch (e) { setError(e.message || 'Unable to load staff workspace.') }
+    finally { setBusy(false) }
+  }, [])
+
+  useEffect(() => {
+    if (!configReady) return
+    supabase.auth.getSession().then(({ data: { session: current } }) => {
+      setSession(current)
+      if (current?.user) loadWorkspace(current.user)
+    })
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next)
+      if (next?.user) loadWorkspace(next.user)
+      else { setRoles([]); setData({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] }) }
+    })
+    return () => subscription.unsubscribe()
+  }, [loadWorkspace])
+
+  const refresh = () => session?.user && loadWorkspace(session.user)
+  const customersById = useMemo(() => Object.fromEntries(data.customers.map(c => [c.user_id, c])), [data.customers])
+  const notify = message => { setNotice(message); setTimeout(() => setNotice(''), 4000) }
+
+  async function signIn(e) {
+    e.preventDefault(); setBusy(true); setError('')
+    const { data: result, error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+    setBusy(false)
+    if (authError) setError('Sign in failed. Check your details and try again.')
+    else { setSession(result.session); await loadWorkspace(result.user) }
+  }
+  async function signOut() { await supabase.auth.signOut(); setSession(null); setRoles([]) }
+
+  async function reviewWithdrawal(id, status) {
+    if (!confirm(`Change this withdrawal to ${status.replaceAll('_', ' ')}?`)) return
+    setBusy(true); setError('')
+    const { error: actionError } = await supabase.rpc('staff_review_withdrawal', { p_request_id: id, p_status: status, p_note: null })
+    setBusy(false)
+    if (actionError) setError(actionError.message)
+    else { notify('Withdrawal status updated.'); refresh() }
+  }
+  async function reviewTicket(id, status) {
+    setBusy(true); setError('')
+    const { error: actionError } = await supabase.rpc('staff_update_support_ticket', { p_ticket_id: id, p_status: status, p_note: null })
+    setBusy(false)
+    if (actionError) setError(actionError.message)
+    else { notify('Support ticket updated.'); refresh() }
+  }
+  async function creditCustomer(e) {
+    e.preventDefault()
+    const amount = Number(credit.amount)
+    if (!credit.userId || !Number.isFinite(amount) || amount <= 0) return setError('Choose a customer and enter a valid amount.')
+    if (!confirm(`Credit ${money(amount)} to the selected customer’s internal account ledger?`)) return
+    setBusy(true); setError('')
+    const { error: actionError } = await supabase.rpc('admin_credit_customer', { p_user_id: credit.userId, p_amount: amount, p_description: credit.note || null })
+    setBusy(false)
+    if (actionError) setError(actionError.message)
+    else { setCredit({ userId: '', amount: '', note: '' }); notify('Internal account ledger credit recorded.'); refresh() }
+  }
+  async function reviewTier(userId, approved) {
+    const note = prompt(approved ? 'Optional approval note:' : 'Reason for declining the verification:')
+    if (note === null) return
+    setBusy(true); setError('')
+    const { error: actionError } = await supabase.rpc('admin_review_customer_tier3', { p_user_id: userId, p_approved: approved, p_note: note || null })
+    setBusy(false)
+    if (actionError) setError(actionError.message)
+    else { notify('Verification review saved.'); refresh() }
+  }
+
+  if (!configReady) return <div className="config-screen"><div className="login-card"><div className="brand-mark">N</div><p className="eyebrow">NEXORA CAPITAL</p><h1>Staff workspace setup</h1><p>Add the two Supabase build secrets to this repository to connect the portal.</p><code>VITE_SUPABASE_URL</code><code>VITE_SUPABASE_PUBLISHABLE_KEY</code></div></div>
+
+  if (!session) return <div className="login-screen"><div className="login-aside"><div className="brand-lockup"><span className="brand-mark">N</span><span>NEXORA <small>CAPITAL & INVESTMENTS</small></span></div><div className="aside-copy"><p className="eyebrow">PRIVATE STAFF ACCESS</p><h1>Clarity for every decision.</h1><p>A secure workspace for authorised Nexora team members.</p></div><div className="aside-foot">STAFF WORKSPACE <span>•</span> SECURE ACCESS</div></div><div className="login-main"><form className="login-card" onSubmit={signIn}><p className="eyebrow">WELCOME BACK</p><h2>Staff sign in</h2><p className="muted">Use your existing authorised staff account.</p><label>Email address<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>{error && <div className="alert error">{error}</div>}<button className="primary-btn" disabled={busy}>{busy ? 'Signing in…' : 'Sign in securely'} <span>→</span></button><p className="login-note">Staff accounts are created and authorised by an administrator. Public registration is disabled.</p></form></div></div>
+
+  const nav = [
+    ['overview', 'Overview', '◫', true],
+    ['customers', 'Customers', '◎', true],
+    ['withdrawals', 'Withdrawals', '↗', can(roles, ['admin', 'manager', 'cashier'])],
+    ['support', 'Support', '✳', can(roles, ['admin', 'manager', 'password_support'])],
+    ['investments', 'Investment orders', '◇', can(roles, ['admin', 'manager', 'cashier'])],
+    ['staff', 'Staff access', '♙', roles.includes('admin')],
+  ].filter(item => item[3])
+
+  return <div className="app-shell"><aside className="sidebar"><div className="brand-lockup"><span className="brand-mark">N</span><span>NEXORA <small>CAPITAL & INVESTMENTS</small></span></div><div className="side-label">WORKSPACE</div><nav>{nav.map(([id, label, icon]) => <button key={id} className={page === id ? 'nav-item active' : 'nav-item'} onClick={() => setPage(id)}><span>{icon}</span>{label}</button>)}</nav><div className="sidebar-bottom"><div className="secure-dot">● <span>Protected staff session</span></div><button className="signout" onClick={signOut}>↗ Sign out</button></div></aside><main className="main-area"><header className="topbar"><div><p className="eyebrow">NEXORA / STAFF</p><h1>{nav.find(n => n[0] === page)?.[1] || 'Workspace'}</h1></div><div className="top-actions"><span className="role-chip">{rolesLabel(roles)}</span><button className="icon-btn" onClick={refresh} title="Refresh workspace">↻</button><div className="avatar">{(session.user.email || 'S').slice(0,1).toUpperCase()}</div></div></header><div className="content">
+      {error && <div className="alert error">{error}<button onClick={() => setError('')}>×</button></div>}{notice && <div className="alert success">{notice}</div>}
+      {busy && <div className="loading-line">Updating workspace…</div>}
+      {page === 'overview' && <><div className="welcome-row"><div><p className="eyebrow">OPERATIONS SNAPSHOT</p><h2>Good to have you here.</h2><p className="muted">A live view of records your staff role is permitted to access.</p></div><span className="date-pill">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</span></div><div className="stat-grid"><Stat label="Customer profiles" value={data.customers.length} hint="Latest 100 records" /><Stat label="Open withdrawals" value={data.withdrawals.filter(x => ['submitted','under_review','approved','processing'].includes(x.status)).length} hint="Finance access" /><Stat label="Open support cases" value={data.tickets.filter(x => !['closed','resolved'].includes(x.status)).length} hint="Support access" /><Stat label="Investment requests" value={data.orders.length} hint="Latest 100 records" /></div><div className="panel"><div className="panel-head"><div><p className="eyebrow">RECENT ACTIVITY</p><h3>Latest account transactions</h3></div><button className="text-btn" onClick={() => setPage('customers')}>Customer directory →</button></div><DataTable headers={['Type','Amount','Status','Date']} rows={data.transactions.slice(0,7).map(t => [t.transaction_type, money(t.amount,t.currency), <Status value={t.status}/>, date(t.created_at)])} empty="No transaction records available for this role." /></div></>}
+      {page === 'customers' && <><div className="section-intro"><div><p className="eyebrow">CLIENT RECORDS</p><h2>Customer directory</h2><p className="muted">Customer details and verification status. Sensitive documents are available to administrators only.</p></div></div><div className="panel"><DataTable headers={['Customer','Phone','Tier','Verification','Joined']} rows={data.customers.map(c => [<div className="customer-cell"><b>{c.full_name || 'Unnamed customer'}</b><small>{c.user_id}</small></div>, [c.country_code,c.phone].filter(Boolean).join(' ') || '—', c.account_tier || 'tier_1', <Status value={c.tier3_status || 'not_submitted'}/>, date(c.created_at)])} empty="No customer records found." /></div>{roles.includes('admin') && <div className="panel"><div className="panel-head"><div><p className="eyebrow">ADMINISTRATION</p><h3>Manual account credit</h3><p className="muted">Records an internal ledger credit; it is not a bank transfer or verified cash deposit.</p></div></div><form className="credit-form" onSubmit={creditCustomer}><label>Customer<select value={credit.userId} onChange={e => setCredit({...credit,userId:e.target.value})} required><option value="">Select customer</option>{data.customers.map(c => <option key={c.user_id} value={c.user_id}>{c.full_name || c.user_id}</option>)}</select></label><label>Amount (USD)<input type="number" min="0.01" step="0.01" value={credit.amount} onChange={e => setCredit({...credit,amount:e.target.value})} required /></label><label>Description<input value={credit.note} onChange={e => setCredit({...credit,note:e.target.value})} placeholder="Optional ledger description" /></label><button className="primary-btn compact" disabled={busy}>Record credit</button></form></div>}{roles.includes('admin') && <div className="panel"><div className="panel-head"><div><p className="eyebrow">TIER 3 REVIEW</p><h3>Identity verification queue</h3></div></div><DataTable headers={['Customer','Identity document','Address proof','Review']} rows={data.customers.filter(c => c.tier3_status === 'pending').map(c => [c.full_name || c.user_id, c.identity_document_url ? <a href={c.identity_document_url} target="_blank" rel="noreferrer">Open file ↗</a> : 'Missing', c.proof_of_address_url ? <a href={c.proof_of_address_url} target="_blank" rel="noreferrer">Open file ↗</a> : 'Missing', <div className="button-row"><button className="small-btn" onClick={() => reviewTier(c.user_id,true)}>Approve</button><button className="small-btn danger" onClick={() => reviewTier(c.user_id,false)}>Decline</button></div>])} empty="No pending Tier 3 reviews." /></div>}</>}
+      {page === 'withdrawals' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">FINANCE OPERATIONS</p><h3>Withdrawal requests</h3><p className="muted">Review requests and update their workflow status.</p></div></div><DataTable headers={['Customer','Amount','Method','Destination details','Status','Submitted','Action']} rows={data.withdrawals.map(w => [customersById[w.user_id]?.full_name || w.user_id, money(w.amount,w.currency), w.payout_method, <details><summary>View details</summary><pre>{JSON.stringify(w.payout_details,null,2)}</pre></details>, <Status value={w.status}/>, date(w.created_at), <div className="button-row"><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'under_review')}>Review</button><button className="small-btn" onClick={() => reviewWithdrawal(w.id,'approved')}>Approve</button><button className="small-btn danger" onClick={() => reviewWithdrawal(w.id,'rejected')}>Decline</button></div>])} empty="No withdrawal requests found." /></div>}
+      {page === 'support' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">CLIENT CARE</p><h3>Support cases</h3></div></div><DataTable headers={['Customer','Subject','Message','Status','Created','Action']} rows={data.tickets.map(t => [customersById[t.user_id]?.full_name || t.user_id, t.subject, t.message, <Status value={t.status}/>, date(t.created_at), <div className="button-row"><button className="small-btn" onClick={() => reviewTicket(t.id,'in_progress')}>In progress</button><button className="small-btn" onClick={() => reviewTicket(t.id,'resolved')}>Resolve</button></div>])} empty="No support cases found." /></div>}
+      {page === 'investments' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">PRODUCT OPERATIONS</p><h3>Investment orders</h3><p className="muted">Submitted customer requests. Approval here does not execute an investment or transfer funds.</p></div></div><DataTable headers={['Customer','Product','Amount','Type','Status','Submitted','Action']} rows={data.orders.map(o => [customersById[o.user_id]?.full_name || o.user_id, o.investment_products?.name || '—', money(o.amount,o.currency), o.order_type, <Status value={o.status}/>, date(o.created_at), <div className="button-row"><button className="small-btn" onClick={async()=>{if(!confirm('Mark this request as approved for internal workflow only?'))return;const {error:e}=await supabase.rpc('staff_review_investment_order',{p_order_id:o.id,p_status:'approved',p_note:null});if(e)setError(e.message);else{notify('Order status updated.');refresh()}}}>Approve</button><button className="small-btn danger" onClick={async()=>{const {error:e}=await supabase.rpc('staff_review_investment_order',{p_order_id:o.id,p_status:'rejected',p_note:null});if(e)setError(e.message);else{notify('Order status updated.');refresh()}}}>Decline</button></div>])} empty="No investment orders found." /></div>}
+      {page === 'staff' && <div className="panel"><div className="panel-head"><div><p className="eyebrow">ACCESS CONTROL</p><h3>Staff directory</h3><p className="muted">Role assignments are managed by the existing secure admin controls.</p></div></div><DataTable headers={['Staff account','User ID']} rows={(data.staff || []).map(s => [s.email || s.full_name || 'Staff member', s.id || s.user_id || '—'])} empty="No staff records returned." /></div>}
+      <footer className="footer-note">Nexora Capital & Investments · Internal staff workspace <span>Access is enforced by Supabase roles and database policies.</span></footer>
+    </div></main></div>
+}
+
+function Stat({label,value,hint}) { return <div className="stat-card"><span>{label}</span><strong>{value}</strong><small>{hint}</small></div> }
+function Status({value}) { const v=String(value || 'unknown'); return <span className={`status status-${v.toLowerCase().replaceAll(' ','-')}`}>{v.replaceAll('_',' ')}</span> }
+function DataTable({headers,rows,empty}) { return <div className="table-wrap">{rows.length ? <table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody></table> : <div className="empty-state"><span>◇</span><b>{empty}</b><small>New records will appear here when available.</small></div>}</div> }
