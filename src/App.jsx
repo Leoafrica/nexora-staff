@@ -76,8 +76,10 @@ export default function App() {
     })
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
       setSession(next)
-      if (next?.user) loadWorkspace(next.user)
-      else { setRoles([]); setData({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] }) }
+      if (!next) {
+        setRoles([])
+        setData({ customers: [], accounts: [], withdrawals: [], transactions: [], tickets: [], orders: [], products: [] })
+      }
     })
     return () => subscription.unsubscribe()
   }, [loadWorkspace])
