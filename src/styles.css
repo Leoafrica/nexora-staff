@@ -47,3 +47,6 @@ input:focus,select:focus,textarea:focus{border-color:var(--nx-gold)!important;bo
  .panel-head{flex-wrap:wrap}
  .stat,.stat-card{min-width:0}
 }
+
+.deposit-account-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:20px}.deposit-account-form label{display:grid;gap:6px;font-size:10px;font-weight:700;color:#59677a}.deposit-account-form input,.deposit-account-form select,.deposit-account-form textarea,.deposit-staff-actions select{width:100%;min-width:120px;border:1px solid #dce3ec;border-radius:7px;padding:10px;background:#fff;color:#26364b;font-size:11px}.deposit-account-form label:nth-last-child(2){grid-column:1/-1}.deposit-account-form button{align-self:end}.deposit-staff-actions{display:grid;gap:6px;min-width:150px}.deposit-staff-actions .small-btn{white-space:nowrap}.deposit-staff-actions select{max-width:190px}.deposit-account-form textarea{resize:vertical}
+@media(max-width:720px){.deposit-account-form{grid-template-columns:1fr}.deposit-account-form label:nth-last-child(2){grid-column:auto}}
